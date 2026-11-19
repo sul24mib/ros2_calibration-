@@ -39,6 +39,7 @@ class CalibrateNode(Node):
         self.min_sharp = P("min_sharpness", 50.0).value
         self.out_dir = P("output_dir", "calibration_out").value
         self.cam_name = P("camera_name", "camera").value
+        self.show = P("show", False).value              # open a local OpenCV window
         if self.model not in ("pinhole", "fisheye", "both"):
             raise ValueError("model must be pinhole, fisheye or both")
 
@@ -87,6 +88,9 @@ class CalibrateNode(Node):
         cv2.putText(frame, f"{len(self.obj)}/{self.min_views} views  cells {len(self.cells)}/9  {note}",
                     (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
         self.debug_pub.publish(self.bridge.cv2_to_imgmsg(frame, "bgr8"))
+        if self.show:   # own OpenCV window: use when rqt_image_view / image_view draws black
+            cv2.imshow("calibration", cv2.resize(frame, (960, 540)))
+            cv2.waitKey(1)
 
     def _is_new(self, corners):
         if self.last_corners is None:

@@ -52,17 +52,48 @@ def calibrate_pinhole(obj, img, size):
             "distortion_model": "plumb_bob", "size": size}
 
 
-def calibrate_fisheye(obj, img, size):
-    """Kannala-Brandt fisheye model, 4 coefficients. Returns dict, or raises cv2.error."""
-    obj3 = [o.reshape(1, -1, 3).astype(np.float64) for o in obj]
-    img2 = [i.reshape(1, -1, 2).astype(np.float64) for i in img]
-    K = np.zeros((3, 3))
-    D = np.zeros((4, 1))
+def _fisheye_fit(obj3, img2, size, guess):
     # OpenCV 4 keeps these in cv2.fisheye, OpenCV 5 in cv2
     c = cv2.fisheye if hasattr(cv2.fisheye, "CALIB_FIX_SKEW") else cv2
     flags = c.CALIB_RECOMPUTE_EXTRINSIC | c.CALIB_FIX_SKEW
+    K = np.zeros((3, 3))
+    if guess:   # a starting focal length stops OpenCV's own first guess from failing on very wide lenses
+        w, h = size
+        K = np.array([[w / 3.0, 0, w / 2.0], [0, w / 3.0, h / 2.0], [0, 0, 1.0]])
+        flags |= c.CALIB_USE_INTRINSIC_GUESS
+    D = np.zeros((4, 1))
     crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 100, 1e-6)
-    rms, K, D, rv, tv = cv2.fisheye.calibrate(obj3, img2, size, K, D, flags=flags, criteria=crit)
+    return cv2.fisheye.calibrate(obj3, img2, size, K, D, flags=flags, criteria=crit)
+
+
+def calibrate_fisheye(obj, img, size):
+    """Kannala-Brandt fisheye model, 4 coefficients. Returns dict, or raises cv2.error.
+
+    OpenCV's fisheye.calibrate dies ("InitExtrinsics") if ONE view is degenerate. So: try as is,
+    then with a starting guess, then drop the views that fail on their own and try again."""
+    obj3 = [o.reshape(1, -1, 3).astype(np.float64) for o in obj]
+    img2 = [i.reshape(1, -1, 2).astype(np.float64) for i in img]
+    attempts = [(obj3, img2, False), (obj3, img2, True)]
+    last = None
+    for o3, i2, guess in attempts:
+        try:
+            rms, K, D, rv, tv = _fisheye_fit(o3, i2, size, guess)
+            break
+        except cv2.error as e:
+            last = e
+    else:
+        good = []
+        for k in range(len(obj3)):
+            try:
+                _fisheye_fit([obj3[k]], [img2[k]], size, True)
+                good.append(k)
+            except cv2.error:
+                pass
+        if len(good) < 8 or len(good) == len(obj3):
+            raise last
+        o3, i2 = [obj3[k] for k in good], [img2[k] for k in good]
+        rms, K, D, rv, tv = _fisheye_fit(o3, i2, size, True)
+        obj3, img2 = o3, i2
     per = _rms_per_view(obj3, img2, rv, tv, lambda o, r, t: cv2.fisheye.projectPoints(o, r, t, K, D)[0])
     return {"model": "fisheye", "rms": float(rms), "K": K, "D": D.reshape(-1), "per_view": per,
             "distortion_model": "equidistant", "size": size}

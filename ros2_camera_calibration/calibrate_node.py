@@ -39,6 +39,7 @@ class CalibrateNode(Node):
         self.min_sharp = P("min_sharpness", 50.0).value
         self.out_dir = P("output_dir", "calibration_out").value
         self.cam_name = P("camera_name", "camera").value
+        self.save_frames = P("save_frames", True).value  # also keep each captured picture as a JPEG
         self.show = P("show", False).value              # open a local OpenCV window
         if self.model not in ("pinhole", "fisheye", "both"):
             raise ValueError("model must be pinhole, fisheye or both")
@@ -71,6 +72,7 @@ class CalibrateNode(Node):
         self.size = size
         corners = calib.find_corners(gray, self.cols, self.rows)
         self.last_gray, self.last_found = gray, corners
+        self.last_frame = frame.copy() if corners is not None else None   # clean copy, drawn on below
 
         note = "no board"
         if corners is not None:
@@ -80,7 +82,7 @@ class CalibrateNode(Node):
             self.prev_center = c
             note = f"board found, sharp={sharp:.0f}"
             if self.auto and still and sharp >= self.min_sharp and self._is_new(corners):
-                self._add(corners)
+                self._add(corners, frame)
                 note = "SAVED"
             cv2.drawChessboardCorners(frame, (self.cols, self.rows), corners, True)
         else:
@@ -98,19 +100,34 @@ class CalibrateNode(Node):
         return float(np.mean(np.linalg.norm(corners.reshape(-1, 2) - self.last_corners.reshape(-1, 2), axis=1))) \
             > self.min_move_px
 
-    def _add(self, corners):
+    def _add(self, corners, frame):
         self.obj.append(self.obj1.copy())
         self.img.append(corners.copy())
         self.last_corners = corners
         self.cells.add(calib.coverage_cell(corners, self.size))
+        self._dump()
+        if self.save_frames:
+            d = os.path.join(self.out_dir, "frames")
+            os.makedirs(d, exist_ok=True)
+            cv2.imwrite(os.path.join(d, f"{self.cam_name}_{len(self.obj):03d}.jpg"), frame,
+                        [cv2.IMWRITE_JPEG_QUALITY, 95])
         self.get_logger().info(f"saved view {len(self.obj)}/{self.min_views}")
+
+    def _dump(self):
+        """Keep every captured view on disk, so a bad calibration never costs a capture session."""
+        try:
+            os.makedirs(self.out_dir, exist_ok=True)
+            np.savez(os.path.join(self.out_dir, f"{self.cam_name}_views.npz"),
+                     obj=np.array(self.obj), img=np.array(self.img), size=np.array(self.size))
+        except OSError as e:
+            self.get_logger().warn(f"could not save views: {e}", throttle_duration_sec=10)
 
     # -- services --------------------------------------------------------
     def srv_capture(self, _req, res):
         if self.last_found is None:
             res.success, res.message = False, "no board in the last frame"
         else:
-            self._add(self.last_found)
+            self._add(self.last_found, self.last_frame)
             res.success, res.message = True, f"{len(self.obj)} views"
         return res
 

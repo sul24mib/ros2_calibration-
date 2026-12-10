@@ -19,10 +19,15 @@ def sharpness(gray):
 
 def find_corners(gray, cols, rows):
     """Return refined corners (N,1,2) float32, or None if the board isn't found."""
-    flags = cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE
-    ok, corners = cv2.findChessboardCorners(gray, (cols, rows), flags)
+    flags = cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE | cv2.CALIB_CB_FAST_CHECK
+    # Search a half-size copy (about 4x faster, and FAST_CHECK quits early with no board),
+    # then refine the scaled-up corners on the full-size image.
+    scale = 0.5 if max(gray.shape) > 800 else 1.0
+    small = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale != 1.0 else gray
+    ok, corners = cv2.findChessboardCorners(small, (cols, rows), flags)
     if not ok:
         return None
+    corners = (corners / scale).astype(np.float32)
     crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
     return cv2.cornerSubPix(gray, corners, (11, 11), (-1, -1), crit)
 
